@@ -1861,7 +1861,9 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
                        pkt->src_ip == pending_probes[i].dest_ip &&
                        pkt->src_port == pending_probes[i].dest_port;
         if (!pkt->via_derp && !path_ok) {
-            ESP_LOGW(TAG, "DISCO PONG for %s from an address we did not ping, ignoring", p->hostname);
+            /* Ordinary behind NAT: the reply leaves the peer by another mapping.
+             * Hundreds a day on a quiet tailnet, so debug, not a warning. */
+            ESP_LOGD(TAG, "DISCO PONG for %s from an address we did not ping, ignoring", p->hostname);
             continue;
         }
 
