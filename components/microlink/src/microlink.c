@@ -750,15 +750,22 @@ skip_bsd_socket:
         { ml_net_io_task,  "ml_net_io",  ML_TASK_NET_IO_STACK,  ML_TASK_NET_IO_PRIO,  ML_TASK_NET_IO_CORE,  ML_TASK_BIT_NET_IO,  ML_TASK_STACK_CAPS },
         { ml_derp_tx_task, "ml_derp_tx", ML_TASK_DERP_TX_STACK, ML_TASK_DERP_TX_PRIO, ML_TASK_DERP_TX_CORE, ML_TASK_BIT_DERP_TX, ML_TASK_STACK_CAPS },
         { ml_coord_task,   "ml_coord",   ML_TASK_COORD_STACK,   ML_TASK_COORD_PRIO,   ML_TASK_COORD_CORE,   ML_TASK_BIT_COORD,   ML_TASK_STACK_CAPS },
-        { ml_wg_mgr_task,  "ml_wg_mgr",  ML_TASK_WG_MGR_STACK,  ML_TASK_WG_MGR_PRIO,  ML_TASK_WG_MGR_CORE,  ML_TASK_BIT_WG_MGR,  ML_TASK_STACK_INTERNAL },
+        { ml_wg_mgr_task,  "ml_wg_mgr",  ML_TASK_WG_MGR_STACK,  ML_TASK_WG_MGR_PRIO,  ML_TASK_WG_MGR_CORE,  ML_TASK_BIT_WG_MGR,  ML_TASK_STACK_FAST },
     };
     TaskHandle_t *handles[] = { &ml->net_io_task, &ml->derp_tx_task, &ml->coord_task, &ml->wg_mgr_task };
 
     for (size_t i = 0; i < sizeof(tasks) / sizeof(tasks[0]); i++) {
         __atomic_fetch_or(&ml->tasks_alive, tasks[i].bit, __ATOMIC_RELEASE);
-        if (xTaskCreatePinnedToCoreWithCaps(tasks[i].fn, tasks[i].name, tasks[i].stack, ml,
-                                            tasks[i].prio, handles[i], tasks[i].core,
-                                            tasks[i].caps) != pdPASS) {
+        BaseType_t made = xTaskCreatePinnedToCoreWithCaps(tasks[i].fn, tasks[i].name, tasks[i].stack, ml,
+                                                          tasks[i].prio, handles[i], tasks[i].core,
+                                                          tasks[i].caps);
+        if (made != pdPASS && tasks[i].caps == ML_TASK_STACK_FAST) {
+            ESP_LOGW(TAG, "%s: no fast internal RAM for its stack, handshakes will be slow", tasks[i].name);
+            made = xTaskCreatePinnedToCoreWithCaps(tasks[i].fn, tasks[i].name, tasks[i].stack, ml,
+                                                   tasks[i].prio, handles[i], tasks[i].core,
+                                                   ML_TASK_STACK_INTERNAL);
+        }
+        if (made != pdPASS) {
             __atomic_fetch_and(&ml->tasks_alive, ~tasks[i].bit, __ATOMIC_RELEASE);
             *handles[i] = NULL;
             ESP_LOGE(TAG, "Failed to create %s task (free internal=%u psram=%u); rolling back",

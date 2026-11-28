@@ -73,6 +73,11 @@ extern "C" {
 #define ML_TASK_STACK_CAPS      (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #endif
 #define ML_TASK_STACK_INTERNAL  (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+/* wg_mgr runs the X25519s, all on its stack. On the ESP32-P4 plain internal
+ * RAM includes the small LP RAM, where they ran 45 times slower (410 ms each)
+ * and a full netmap held a core past the task watchdog. DMA-capable internal
+ * RAM is the fast main SRAM; LP RAM only if there is none left. */
+#define ML_TASK_STACK_FAST      (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
 
 #define ML_TASK_NET_IO_STACK    (8 * 1024)
 #define ML_TASK_NET_IO_PRIO     7
