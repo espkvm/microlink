@@ -60,7 +60,7 @@ static esp_err_t wg_mgr_trigger_handshake(microlink_t *ml, uint32_t dest_vpn_ip)
 /* DISCO magic bytes: "TS" + sparkles emoji UTF-8 */
 static const uint8_t DISCO_MAGIC[6] = { 'T', 'S', 0xf0, 0x9f, 0x92, 0xac };
 
-#define DISCO_TXID_LEN 12
+#define DISCO_TXID_LEN ML_DISCO_TXID_LEN
 #define DISCO_NONCE_LEN 24
 
 /* Check if an IP (host byte order) is a LAN address */
@@ -74,24 +74,6 @@ static inline bool is_lan_ip(uint32_t ip) {
  * work (WG timers every 400 ms, DISCO heartbeats, request pacing). */
 #define ML_WG_IDLE_TICK_MS 100
 
-/* Pending DISCO probe tracking */
-typedef struct {
-    uint8_t txid[DISCO_TXID_LEN];
-    uint32_t dest_ip;
-    uint16_t dest_port;
-    uint64_t sent_ms;
-    int peer_index;
-    uint32_t round;     /* disco_ping_round() call this probe belongs to */
-    bool active;
-} disco_probe_t;
-
-/* One probe per destination (see disco_ping_round). Heartbeats on a trusted
- * path use one slot per peer; discovery rounds use one per endpoint plus one
- * via DERP, and an unanswered probe holds its slot for
- * ML_DISCO_PING_TIMEOUT_MS. When the table is full the oldest probe is
- * evicted (see disco_build_ping). */
-#define MAX_PENDING_PROBES ((ML_MAX_PEERS * 4) > 64 ? (ML_MAX_PEERS * 4) : 64)
-static disco_probe_t pending_probes[MAX_PENDING_PROBES];
 static uint32_t s_disco_round;
 
 static uint32_t disco_new_round(void) {
@@ -1168,9 +1150,9 @@ static void remove_peer_idx(microlink_t *ml, int idx) {
 
     /* Pending probes keep a peer index; don't let a late pong for this peer
      * update whichever peer reuses the slot. */
-    for (int i = 0; i < MAX_PENDING_PROBES; i++) {
-        if (pending_probes[i].active && pending_probes[i].peer_index == idx) {
-            pending_probes[i].active = false;
+    for (int i = 0; i < ML_MAX_PENDING_PROBES; i++) {
+        if (ml->pending_probes[i].active && ml->pending_probes[i].peer_index == idx) {
+            ml->pending_probes[i].active = false;
         }
     }
 
@@ -1402,27 +1384,27 @@ static void disco_build_ping(microlink_t *ml, int peer_idx, uint32_t round,
      * the oldest probe is the one least likely to still be answered. */
     int slot = -1;
     int oldest = 0;
-    for (int i = 0; i < MAX_PENDING_PROBES; i++) {
-        if (!pending_probes[i].active) {
+    for (int i = 0; i < ML_MAX_PENDING_PROBES; i++) {
+        if (!ml->pending_probes[i].active) {
             slot = i;
             break;
         }
-        if (pending_probes[i].sent_ms < pending_probes[oldest].sent_ms) {
+        if (ml->pending_probes[i].sent_ms < ml->pending_probes[oldest].sent_ms) {
             oldest = i;
         }
     }
     if (slot < 0) {
         slot = oldest;
         ESP_LOGD(TAG, "DISCO probe table full (%d slots), evicting the oldest probe",
-                 MAX_PENDING_PROBES);
+                 ML_MAX_PENDING_PROBES);
     }
-    memcpy(pending_probes[slot].txid, txid, DISCO_TXID_LEN);
-    pending_probes[slot].peer_index = peer_idx;
-    pending_probes[slot].dest_ip = dest_ip;
-    pending_probes[slot].dest_port = dest_port;
-    pending_probes[slot].sent_ms = ml_get_time_ms();
-    pending_probes[slot].round = round;
-    pending_probes[slot].active = true;
+    memcpy(ml->pending_probes[slot].txid, txid, DISCO_TXID_LEN);
+    ml->pending_probes[slot].peer_index = peer_idx;
+    ml->pending_probes[slot].dest_ip = dest_ip;
+    ml->pending_probes[slot].dest_port = dest_port;
+    ml->pending_probes[slot].sent_ms = ml_get_time_ms();
+    ml->pending_probes[slot].round = round;
+    ml->pending_probes[slot].active = true;
     ESP_LOGD(TAG, "Probe registered slot=%d peer=%s txid=%02x%02x%02x%02x",
              slot, p->hostname, txid[0], txid[1], txid[2], txid[3]);
 }
@@ -1815,10 +1797,10 @@ static void disco_handle_direct_pong(microlink_t *ml, int peer_idx, uint32_t rou
 
     /* First accepted pong of the round wins: later replies to the same
      * round are not compared against it. */
-    for (int j = 0; j < MAX_PENDING_PROBES; j++) {
-        if (pending_probes[j].active && pending_probes[j].peer_index == peer_idx &&
-            pending_probes[j].round == round) {
-            pending_probes[j].active = false;
+    for (int j = 0; j < ML_MAX_PENDING_PROBES; j++) {
+        if (ml->pending_probes[j].active && ml->pending_probes[j].peer_index == peer_idx &&
+            ml->pending_probes[j].round == round) {
+            ml->pending_probes[j].active = false;
         }
     }
 
@@ -1835,18 +1817,18 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
 
     /* Match transaction ID */
     bool matched = false;
-    for (int i = 0; i < MAX_PENDING_PROBES; i++) {
-        if (!pending_probes[i].active) continue;
-        if (memcmp(pending_probes[i].txid, txid, DISCO_TXID_LEN) != 0) continue;
+    for (int i = 0; i < ML_MAX_PENDING_PROBES; i++) {
+        if (!ml->pending_probes[i].active) continue;
+        if (memcmp(ml->pending_probes[i].txid, txid, DISCO_TXID_LEN) != 0) continue;
 
-        int peer_idx = pending_probes[i].peer_index;
+        int peer_idx = ml->pending_probes[i].peer_index;
         if (peer_idx < 0 || peer_idx >= ml->peer_count) {
-            pending_probes[i].active = false;
+            ml->pending_probes[i].active = false;
             continue;
         }
 
         ml_peer_t *p = &ml->peers[peer_idx];
-        uint64_t rtt_ms = now - pending_probes[i].sent_ms;
+        uint64_t rtt_ms = now - ml->pending_probes[i].sent_ms;
 
         /* The PONG must be boxed by the disco key of the peer we pinged. */
         if (memcmp(sender_disco_key, p->disco_key, 32) != 0) {
@@ -1857,9 +1839,9 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
         /* The outer UDP source of a PONG is NOT authenticated: only treat it as
          * proof of a direct path if it came back from exactly the address this
          * txid was sent to. */
-        bool path_ok = !pkt->via_derp && pending_probes[i].dest_ip != 0 &&
-                       pkt->src_ip == pending_probes[i].dest_ip &&
-                       pkt->src_port == pending_probes[i].dest_port;
+        bool path_ok = !pkt->via_derp && ml->pending_probes[i].dest_ip != 0 &&
+                       pkt->src_ip == ml->pending_probes[i].dest_ip &&
+                       pkt->src_port == ml->pending_probes[i].dest_port;
         if (!pkt->via_derp && !path_ok) {
             /* Ordinary behind NAT: the reply leaves the peer by another mapping.
              * Hundreds a day on a quiet tailnet, so debug, not a warning. */
@@ -1874,8 +1856,8 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
         p->last_pong_recv_ms = now;
         p->rtt_ms = (uint32_t)rtt_ms;
         p->rtt_direct = path_ok;
-        uint32_t round = pending_probes[i].round;
-        pending_probes[i].active = false;
+        uint32_t round = ml->pending_probes[i].round;
+        ml->pending_probes[i].active = false;
         matched = true;
 
         /* Direct reply from the pinged address: candidate best path */
@@ -1891,8 +1873,8 @@ static void process_disco_pong(microlink_t *ml, const ml_rx_packet_t *pkt,
         int peer_idx = find_peer_by_disco_key(ml, sender_disco_key);
         const char *name = peer_idx >= 0 ? ml->peers[peer_idx].hostname : "?";
         int active_count = 0;
-        for (int i = 0; i < MAX_PENDING_PROBES; i++) {
-            if (pending_probes[i].active) active_count++;
+        for (int i = 0; i < ML_MAX_PENDING_PROBES; i++) {
+            if (ml->pending_probes[i].active) active_count++;
         }
         ESP_LOGD(TAG, "DISCO PONG unmatched from %s (via %s) txid=%02x%02x%02x%02x, active_probes=%d",
                  name, pkt->via_derp ? "DERP" : "direct",
@@ -2450,10 +2432,10 @@ static void disco_periodic_probes(microlink_t *ml) {
      * of this function. Without refresh, now - sent_ms underflows to ~UINT64_MAX
      * which is always > PING_TIMEOUT_MS, causing immediate false expiry. */
     now = ml_get_time_ms();
-    for (int i = 0; i < MAX_PENDING_PROBES; i++) {
-        if (pending_probes[i].active &&
-            now - pending_probes[i].sent_ms > ML_DISCO_PING_TIMEOUT_MS) {
-            pending_probes[i].active = false;
+    for (int i = 0; i < ML_MAX_PENDING_PROBES; i++) {
+        if (ml->pending_probes[i].active &&
+            now - ml->pending_probes[i].sent_ms > ML_DISCO_PING_TIMEOUT_MS) {
+            ml->pending_probes[i].active = false;
         }
     }
 }
@@ -2466,8 +2448,8 @@ void ml_wg_mgr_task(void *arg) {
     microlink_t *ml = (microlink_t *)arg;
     ESP_LOGI(TAG, "WG Manager task started (Core %d)", xPortGetCoreID());
 
-    /* Initialize probe tracking (module statics survive a stop/start) */
-    memset(pending_probes, 0, sizeof(pending_probes));
+    /* Initialize probe tracking (it survives a stop/start) */
+    memset(ml->pending_probes, 0, sizeof(ml->pending_probes));
     s_disco_round = 0;
     disco_probe_start_idx = 0;
 

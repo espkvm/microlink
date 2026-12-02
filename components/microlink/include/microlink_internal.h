@@ -420,6 +420,26 @@ typedef struct {
     uint64_t last_hs_kick_ms;
 } ml_peer_t;
 
+/* A DISCO ping awaiting its pong */
+#define ML_DISCO_TXID_LEN 12
+
+typedef struct {
+    uint8_t txid[ML_DISCO_TXID_LEN];
+    uint32_t dest_ip;
+    uint16_t dest_port;
+    uint64_t sent_ms;
+    int peer_index;
+    uint32_t round;     /* disco_ping_round() call this probe belongs to */
+    bool active;
+} ml_disco_probe_t;
+
+/* One probe per destination (see disco_ping_round in ml_wg_mgr.c). Heartbeats
+ * on a trusted path use one slot per peer; discovery rounds use one per
+ * endpoint plus one via DERP, and an unanswered probe holds its slot for
+ * ML_DISCO_PING_TIMEOUT_MS. When the table is full the oldest probe is
+ * evicted (see disco_build_ping). */
+#define ML_MAX_PENDING_PROBES ((ML_MAX_PEERS * 4) > 64 ? (ML_MAX_PEERS * 4) : 64)
+
 /* ============================================================================
  * DERP Map Types (parsed from MapResponse, used by coord + STUN)
  * ========================================================================== */
@@ -596,6 +616,11 @@ struct microlink_s {
     /* Peers (owned exclusively by wg_mgr task) */
     ml_peer_t peers[ML_MAX_PEERS];
     int peer_count;
+
+    /* DISCO probes awaiting a pong (owned exclusively by wg_mgr task). Kept
+     * here rather than as a static so the table, which grows with
+     * ML_MAX_PEERS, is in PSRAM with the rest of this struct. */
+    ml_disco_probe_t pending_probes[ML_MAX_PENDING_PROBES];
 
     /* VPN IPs of peers with a usable WireGuard session (0 = none), written
      * only by wg_mgr with atomic stores and read by ml_wg_mgr_peer_is_up()
