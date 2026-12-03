@@ -1,5 +1,5 @@
 # Host (PC) unit tests for security-critical wireguard-lwip filters and the
-# modem AT command parameter validators.
+# modem AT command parameter validators, and the local endpoint interfaces.
 # No hardware needed. Usage:
 #   cmake -S test/host -B build-host -DLWIP_INCLUDE_DIR=$IDF_PATH/components/lwip/lwip/src/include
 #   cmake --build build-host && ctest --test-dir build-host --output-on-failure
@@ -46,6 +46,11 @@ set_source_files_properties(${WG_SRC}/crypto/refc/chacha20.c
   PROPERTIES COMPILE_OPTIONS -Wno-sign-compare)
 add_test(NAME noise_aead COMMAND test_noise_aead)
 add_test(NAME at_validate COMMAND test_at_validate)
+
+# Which interfaces are offered to peers as local endpoints
+add_executable(test_lan_if test_lan_if.c)
+target_include_directories(test_lan_if PRIVATE ${ML_SRC}/include)
+add_test(NAME lan_if COMMAND test_lan_if)
 
 # Crypto known-answer tests (RFC 7748 / 8439 / 7693 + NaCl box). The firmware
 # compiles these sources with -O2 and the rest with -Os, so build the test at

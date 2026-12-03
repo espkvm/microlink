@@ -14,6 +14,7 @@
 
 #include "microlink_internal.h"
 #include "ml_filter.h"
+#include "ml_lan_if.h"
 #include "ml_nat66.h"
 #include "ml_config_httpd.h"
 #include "esp_log.h"
@@ -2133,17 +2134,18 @@ static void disco_send_call_me_maybe(microlink_t *ml, int peer_idx) {
     ml_peer_t *p = &ml->peers[peer_idx];
 
     /* Build plaintext: [type(1)][version(1)][endpoints(N * 18)] */
-    uint8_t plaintext[2 + 4 * 18];  /* Up to 4 endpoints: 2 LAN, STUN, STUN IPv6 */
+    /* Up to ML_LAN_IPV4_MAX LAN endpoints, STUN and STUN IPv6 */
+    uint8_t plaintext[2 + (ML_LAN_IPV4_MAX + 2) * 18];
     int pt_len = 0;
     int ep_count = 0;
 
     plaintext[pt_len++] = DISCO_MSG_CALL_ME_MAYBE;
     plaintext[pt_len++] = 0;  /* version */
 
-    /* 1. Local LAN IP endpoint (critical for same-network peers) */
+    /* 1. Local LAN IP endpoints (critical for same-network peers) */
     {
-        uint32_t lan_ips[2];
-        int lan_n = ml_lan_ipv4s(lan_ips, 2);
+        uint32_t lan_ips[ML_LAN_IPV4_MAX];
+        int lan_n = ml_lan_ipv4s(lan_ips, ML_LAN_IPV4_MAX);
         for (int li = 0; li < lan_n; li++) {
             uint32_t local_ip = lan_ips[li];
             uint16_t local_port = ml->disco_local_port;
@@ -2209,6 +2211,8 @@ static void disco_send_call_me_maybe(microlink_t *ml, int peer_idx) {
 
     /* Build packet: magic(6) + disco_pubkey(32) + nonce(24) + ciphertext */
     uint8_t pkt[256];
+    _Static_assert(6 + 32 + DISCO_NONCE_LEN + sizeof(ciphertext) <= sizeof(pkt),
+                   "CallMeMaybe with every endpoint must fit the packet");
     size_t pos = 0;
     memcpy(pkt + pos, DISCO_MAGIC, 6); pos += 6;
     memcpy(pkt + pos, ml->disco_public_key, 32); pos += 32;

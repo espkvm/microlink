@@ -9,6 +9,7 @@
 #include "microlink_internal.h"
 #include "ml_filter.h"
 #include "ml_at_validate.h"
+#include "ml_lan_if.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -1001,48 +1002,52 @@ bool microlink_is_connected(const microlink_t *ml) {
 static bool lan_netif_up(esp_netif_t *netif, void *arg) {
     (void)arg;
     if (esp_netif_get_flags(netif) & ESP_NETIF_FLAG_IS_PPP) return false;
-    const char *key = esp_netif_get_ifkey(netif);
-    if (!key || (strncmp(key, "WIFI_STA", 8) != 0 && strncmp(key, "ETH", 3) != 0)) return false;
+    if (!ml_lan_ifkey(esp_netif_get_ifkey(netif))) return false;
     esp_netif_ip_info_t info;
     return esp_netif_is_netif_up(netif) &&
            esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr != 0;
 }
 
-bool ml_lan_ipv4(uint32_t *ip_out) {
-    esp_netif_t *netif = esp_netif_get_default_netif();
-    if (!netif || !lan_netif_up(netif, NULL)) netif = esp_netif_find_if(lan_netif_up, NULL);
-    esp_netif_ip_info_t info;
-    if (!netif || esp_netif_get_ip_info(netif, &info) != ESP_OK || info.ip.addr == 0) return false;
-    *ip_out = ntohl(info.ip.addr);
-    return true;
-}
-
+/* The LAN interfaces that are up, in esp_netif order; ml_lan_pick() chooses
+ * among them. */
 typedef struct {
-    uint32_t *out;
-    int max;
-    int n;
+    ml_lan_set_t set;
+    bool started;
+    esp_netif_t *def;
+    int only_idx;   /* lwIP index of the one interface to offer, or 0 for any */
 } lan_ips_ctx_t;
 
+/* Runs in the lwIP thread, as the zero-copy PCB's binding does, so the
+ * default interface and the binding are read on the first call and match the
+ * addresses collected in the same walk. */
 static bool lan_ip_collect(esp_netif_t *netif, void *arg) {
     lan_ips_ctx_t *c = arg;
     esp_netif_ip_info_t info;
-    if (c->n < c->max && lan_netif_up(netif, NULL) &&
-        esp_netif_get_ip_info(netif, &info) == ESP_OK) {
-        uint32_t ip = ntohl(info.ip.addr);
-        for (int i = 0; i < c->n; i++) {
-            if (c->out[i] == ip) return false;
-        }
-        c->out[c->n++] = ip;
+    if (!c->started) {
+        c->started = true;
+        c->def = esp_netif_get_default_netif();
+        c->only_idx = 0;
+#ifdef CONFIG_ML_ZERO_COPY_WG
+        /* The zero-copy PCB is bound to one interface: an address on another
+         * would be offered but never answered. */
+        c->only_idx = ml_zerocopy_bound_netif_index();
+#endif
+    }
+    if (c->only_idx != 0 && esp_netif_get_netif_impl_index(netif) != c->only_idx) {
+        return false;
+    }
+    if (lan_netif_up(netif, NULL) && esp_netif_get_ip_info(netif, &info) == ESP_OK) {
+        ml_lan_set_add(&c->set, ml_lan_kind(esp_netif_get_ifkey(netif)),
+                       ntohl(info.ip.addr), netif == c->def);
     }
     return false;   /* keep walking */
 }
 
 int ml_lan_ipv4s(uint32_t *out, int max) {
-    lan_ips_ctx_t c = { .out = out, .max = max, .n = 0 };
-    uint32_t first;
-    if (max > 0 && ml_lan_ipv4(&first)) out[c.n++] = first;   /* the default one first */
+    lan_ips_ctx_t c = { .started = false };
+    ml_lan_set_init(&c.set);
     esp_netif_find_if(lan_ip_collect, &c);
-    return c.n;
+    return ml_lan_pick(c.set.cand, c.set.n, c.set.first, out, max);
 }
 
 uint32_t microlink_get_vpn_ip(const microlink_t *ml) {

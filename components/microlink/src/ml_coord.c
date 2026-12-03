@@ -23,6 +23,7 @@
 
 #include "microlink_internal.h"
 #include "ml_filter.h"
+#include "ml_lan_if.h"
 #include "x25519.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -1885,7 +1886,7 @@ check_removed:
 }
 
 /* Add Endpoints + EndpointTypes arrays to a MapRequest JSON object.
- * Includes: WiFi LAN endpoint (type=Local), STUN IPv4 (type=STUN),
+ * Includes: LAN endpoints (type=Local, ml_lan_if.h), STUN IPv4 (type=STUN),
  * STUN IPv6 (type=STUN). Returns number of endpoints added. */
 static int add_endpoints_to_json(microlink_t *ml, cJSON *root) {
     int count = 0;
@@ -1893,10 +1894,10 @@ static int add_endpoints_to_json(microlink_t *ml, cJSON *root) {
     cJSON *et_array = cJSON_AddArrayToObject(root, "EndpointTypes");
     if (!ep_array || !et_array) return 0;
 
-    /* LAN endpoint (WiFi station or Ethernet) */
+    /* LAN endpoints (WiFi station, Ethernet or USB network; ml_lan_if.h) */
     {
-        uint32_t lan_ips[2];
-        int lan_n = ml_lan_ipv4s(lan_ips, 2);
+        uint32_t lan_ips[ML_LAN_IPV4_MAX];
+        int lan_n = ml_lan_ipv4s(lan_ips, ML_LAN_IPV4_MAX);
         for (int li = 0; li < lan_n; li++) {
             uint32_t local_ip = lan_ips[li];
             char ep_str[32];
