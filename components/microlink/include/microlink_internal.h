@@ -785,13 +785,12 @@ void ml_task_exit(microlink_t *ml, uint32_t task_bit) __attribute__((noreturn));
 void ml_ota_check_pending(void);   /* at start: arm the rollback timer */
 void ml_ota_confirm(void);         /* on CONNECTED: keep the new firmware */
 
-/* IPv4 address (host byte order) of the LAN interface (WiFi station or
- * Ethernet, never cellular PPP) that peers on the same network can reach
- * directly: the default interface if it is one, else the first that is up.
- * Advertised as the "Local" endpoint. False if there is none. */
-bool ml_lan_ipv4(uint32_t *ip_out);
-/* Every LAN IPv4 that is up (Ethernet and Wi-Fi at once), the default one
- * first, host order. A board on two networks is reachable on both. */
+/* The IPv4 addresses (host order) of the LAN interfaces that are up (WiFi
+ * station, Ethernet or a USB network to a host, never cellular PPP;
+ * ml_lan_if.h), advertised as "Local" endpoints: at most max (up to
+ * ML_LAN_IPV4_MAX), the default one first, then one of each kind, then the
+ * rest. A board on several networks is reachable on each. With the
+ * zero-copy PCB bound to one interface, only that one's address. */
 int ml_lan_ipv4s(uint32_t *out, int max);
 
 /* ml_net_io.c */
@@ -890,6 +889,9 @@ esp_err_t ml_zerocopy_init(microlink_t *ml);
  * nothing sends on it and the BSD socket fallback is used), and the caller
  * must not free state reachable from it. A later call retries. */
 esp_err_t ml_zerocopy_deinit(microlink_t *ml);
+/* lwIP index of the interface the live PCB is bound to, 0 if none: it
+ * receives nothing that arrives on another interface. */
+uint8_t ml_zerocopy_bound_netif_index(void);
 esp_err_t ml_zerocopy_send(microlink_t *ml, const uint8_t *data, size_t len,
                             uint32_t dest_ip, uint16_t dest_port);
 #endif

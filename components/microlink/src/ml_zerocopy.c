@@ -51,6 +51,14 @@ static void zc_send_in_tcpip(void *arg);
  * ml (which the caller may free later) again. */
 static microlink_t *s_zc_owner;
 
+/* lwIP index of the interface the live PCB is bound to, 0 if none. Written
+ * on tcpip_thread and by deinit, read by ml_lan_ipv4s() on other tasks. */
+static uint8_t s_zc_bound_netif_idx;
+
+uint8_t ml_zerocopy_bound_netif_index(void) {
+    return __atomic_load_n(&s_zc_bound_netif_idx, __ATOMIC_ACQUIRE);
+}
+
 /* ============================================================================
  * PCB Receive Callback (runs in tcpip_thread — FAST PATH)
  *
@@ -172,6 +180,7 @@ static void zc_pcb_create_in_tcpip(void *arg) {
     for (struct netif *n = netif_list; n != NULL; n = n->next) {
         if (n != (struct netif *)ml->wg_netif) {
             udp_bind_netif(ml->zc.pcb, n);
+            __atomic_store_n(&s_zc_bound_netif_idx, netif_get_index(n), __ATOMIC_RELEASE);
             break;
         }
     }
@@ -187,6 +196,7 @@ static void zc_pcb_create_in_tcpip(void *arg) {
 static void zc_pcb_remove_in_tcpip(void *arg) {
     zc_setup_ctx_t *ctx = (zc_setup_ctx_t *)arg;
     __atomic_store_n(&s_zc_owner, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_zc_bound_netif_idx, 0, __ATOMIC_RELEASE);
     if (ctx->ml->zc.pcb) {
         udp_remove(ctx->ml->zc.pcb);
         ctx->ml->zc.pcb = NULL;
@@ -277,6 +287,7 @@ esp_err_t ml_zerocopy_deinit(microlink_t *ml) {
          * of a PCB whose replies are now dropped, and the next deinit
          * retries the removal. */
         __atomic_store_n(&s_zc_owner, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_zc_bound_netif_idx, 0, __ATOMIC_RELEASE);
         if (ml->zc.pcb) {
             ml->zc.stale_pcb = ml->zc.pcb;
             ml->zc.pcb = NULL;
