@@ -215,6 +215,26 @@ typedef bool (*wireguard_ip_filter_fn)(void *ctx, const uint8_t *pkt, size_t len
 /* Outbound packet observer (sees at most the first 28 bytes). */
 typedef void (*wireguard_ip_note_fn)(void *ctx, const uint8_t *pkt, size_t len);
 
+/*
+ * The wire format. NULL ops = plain WireGuard. Set, the ops decide what the
+ * message type field holds and how a message travels in a datagram: what
+ * comes before and after it, and what else is sent ahead of it (AmneziaWG).
+ * The cryptography is untouched.
+ */
+typedef err_t (*wireguard_wire_send_fn)(void *send_ctx, struct pbuf *p);
+struct wireguard_wire_ops {
+	/* The 32-bit value for the type field of a message of the given type
+	 * (MESSAGE_*). It is written before the MACs, so they cover it. */
+	uint32_t (*header)(void *ctx, uint8_t type);
+	/* Send one finished message of the given type: send() any datagrams,
+	 * the message among them. msg stays the caller's. */
+	err_t (*output)(void *ctx, uint8_t type, struct pbuf *msg, wireguard_wire_send_fn send, void *send_ctx);
+	/* Find the message in a received datagram: its type (MESSAGE_*, or
+	 * MESSAGE_INVALID), where it starts and how long it is. May change
+	 * data in place. */
+	uint8_t (*input)(void *ctx, uint8_t *data, size_t len, size_t *offset, size_t *msg_len);
+};
+
 struct wireguard_device {
 	// Maybe have a "Device private" member to abstract these?
 	struct netif *netif;
@@ -252,6 +272,9 @@ struct wireguard_device {
 	wireguard_ip_filter_fn rx_filter_fn;
 	wireguard_ip_note_fn tx_note_fn;
 	void *filter_ctx;
+
+	const struct wireguard_wire_ops *wire;
+	void *wire_ctx;
 
 	bool valid;
 };
@@ -334,6 +357,11 @@ struct wireguard_keypair *get_peer_keypair_for_idx(struct wireguard_peer *peer, 
 bool wireguard_check_replay(struct wireguard_keypair *keypair, uint64_t seq);
 
 uint8_t wireguard_get_message_type(const uint8_t *data, size_t len);
+// Is len right for a message of this type (MESSAGE_*)?
+bool wireguard_message_size_ok(uint8_t type, size_t len);
+// Write the 4-byte type field at the start of msg: the type, or the wire
+// ops' value for it.
+void wireguard_set_header(struct wireguard_device *device, void *msg, uint8_t type);
 
 struct wireguard_peer *wireguard_process_initiation_message(struct wireguard_device *device, struct message_handshake_initiation *msg);
 bool wireguard_process_handshake_response(struct wireguard_device *device, struct wireguard_peer *peer, struct message_handshake_response *src);

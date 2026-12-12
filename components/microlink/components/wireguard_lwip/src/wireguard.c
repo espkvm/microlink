@@ -502,37 +502,32 @@ bool wireguard_start_session(struct wireguard_peer *peer, bool initiator) {
 	return true;
 }
 
-uint8_t wireguard_get_message_type(const uint8_t *data, size_t len) {
-	uint8_t result = MESSAGE_INVALID;
-	if (len >= 4) {
-		if ((data[1] == 0) && (data[2] == 0) && (data[3] == 0)) {
-			switch (data[0]) {
-				case MESSAGE_HANDSHAKE_INITIATION:
-					if (len == sizeof(struct message_handshake_initiation)) {
-						result = MESSAGE_HANDSHAKE_INITIATION;
-					}
-					break;
-				case MESSAGE_HANDSHAKE_RESPONSE:
-					if (len == sizeof(struct message_handshake_response)) {
-						result = MESSAGE_HANDSHAKE_RESPONSE;
-					}
-					break;
-				case MESSAGE_COOKIE_REPLY:
-					if (len == sizeof(struct message_cookie_reply)) {
-						result = MESSAGE_COOKIE_REPLY;
-					}
-					break;
-				case MESSAGE_TRANSPORT_DATA:
-					if (len >= sizeof(struct message_transport_data) + WIREGUARD_AUTHTAG_LEN) {
-						result = MESSAGE_TRANSPORT_DATA;
-					}
-					break;
-				default:
-					break;
-			}
-		}
+bool wireguard_message_size_ok(uint8_t type, size_t len) {
+	switch (type) {
+		case MESSAGE_HANDSHAKE_INITIATION:
+			return len == sizeof(struct message_handshake_initiation);
+		case MESSAGE_HANDSHAKE_RESPONSE:
+			return len == sizeof(struct message_handshake_response);
+		case MESSAGE_COOKIE_REPLY:
+			return len == sizeof(struct message_cookie_reply);
+		case MESSAGE_TRANSPORT_DATA:
+			return len >= sizeof(struct message_transport_data) + WIREGUARD_AUTHTAG_LEN;
+		default:
+			return false;
 	}
-	return result;
+}
+
+uint8_t wireguard_get_message_type(const uint8_t *data, size_t len) {
+	if (len >= 4 && data[1] == 0 && data[2] == 0 && data[3] == 0 && wireguard_message_size_ok(data[0], len)) {
+		return data[0];
+	}
+	return MESSAGE_INVALID;
+}
+
+void wireguard_set_header(struct wireguard_device *device, void *msg, uint8_t type) {
+	const struct wireguard_wire_ops *wire = device->wire;
+	uint32_t value = (wire && wire->header) ? wire->header(device->wire_ctx, type) : type;
+	U32TO8_LITTLE((uint8_t *)msg, value);
 }
 
 struct wireguard_peer *wireguard_process_initiation_message(struct wireguard_device *device, struct message_handshake_initiation *msg) {
@@ -807,7 +802,7 @@ bool wireguard_create_handshake_initiation(struct wireguard_device *device, stru
 			// Hi := Hash(Hi || msg.timestamp)
 			wireguard_mix_hash(handshake->hash, dst->enc_timestamp, sizeof(dst->enc_timestamp));
 
-			dst->type = MESSAGE_HANDSHAKE_INITIATION;
+			wireguard_set_header(device, dst, MESSAGE_HANDSHAKE_INITIATION);
 			dst->sender = wireguard_generate_unique_index(device);
 
 			handshake->created_millis = wireguard_sys_now();
@@ -890,7 +885,7 @@ bool wireguard_create_handshake_response(struct wireguard_device *device, struct
 					// Hr := Hash(Hr | msg.empty)
 					wireguard_mix_hash(handshake->hash, dst->enc_empty, sizeof(dst->enc_empty));
 
-					dst->type = MESSAGE_HANDSHAKE_RESPONSE;
+					wireguard_set_header(device, dst, MESSAGE_HANDSHAKE_RESPONSE);
 					dst->receiver = handshake->remote_index;
 					dst->sender = wireguard_generate_unique_index(device);
 					// Update handshake object too
@@ -934,7 +929,7 @@ bool wireguard_create_handshake_response(struct wireguard_device *device, struct
 void wireguard_create_cookie_reply(struct wireguard_device *device, struct message_cookie_reply *dst, const uint8_t *mac1, uint32_t index, uint8_t *source_addr_port, size_t source_length) {
 	uint8_t cookie[WIREGUARD_COOKIE_LEN];
 	crypto_zero(dst, sizeof(struct message_cookie_reply));
-	dst->type = MESSAGE_COOKIE_REPLY;
+	wireguard_set_header(device, dst, MESSAGE_COOKIE_REPLY);
 	dst->receiver = index;
 	wireguard_random_bytes(dst->nonce, COOKIE_NONCE_LEN);
 	generate_peer_cookie(device, cookie, source_addr_port, source_length);

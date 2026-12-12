@@ -47,6 +47,9 @@ struct chacha20_ctx {
 };
 
 void chacha20_init(struct chacha20_ctx *ctx, const uint8_t *key, const uint64_t nonce);
+#define CHACHA20_IETF_NONCE_SIZE	(12)
+
+void chacha20_init_ietf(struct chacha20_ctx *ctx, const uint8_t *key, const uint8_t *nonce);
 void chacha20(struct chacha20_ctx *ctx, uint8_t *out, const uint8_t *in, uint32_t len);
 void hchacha20(uint8_t *out, const uint8_t *nonce, const uint8_t *key);
 

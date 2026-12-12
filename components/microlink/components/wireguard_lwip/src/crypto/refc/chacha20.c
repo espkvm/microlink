@@ -165,6 +165,15 @@ void chacha20_init(struct chacha20_ctx *ctx, const uint8_t *key, const uint64_t 
 	ctx->state[15] = nonce >> 32;
 }
 
+// RFC 7539 as written: a 96-bit nonce (words 13-15) and the block counter
+// from 0. AmneziaWG's header protection uses this form.
+void chacha20_init_ietf(struct chacha20_ctx *ctx, const uint8_t *key, const uint8_t *nonce) {
+	chacha20_init(ctx, key, 0);
+	ctx->state[13] = U8TO32_LITTLE(nonce + 0);
+	ctx->state[14] = U8TO32_LITTLE(nonce + 4);
+	ctx->state[15] = U8TO32_LITTLE(nonce + 8);
+}
+
 // 2.2. HChaCha20
 // HChaCha20 is initialized the same way as the ChaCha cipher, except that HChaCha20 uses a 128-bit nonce and has no counter.
 // After initialization, proceed through the ChaCha rounds as usual.

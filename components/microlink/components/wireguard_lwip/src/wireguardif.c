@@ -327,6 +327,49 @@ static err_t wireguardif_device_output(struct wireguard_device *device, struct p
 	return udp_sendto(device->udp_pcb, q, ipaddr, port);
 }
 
+// The wire ops send through these: the same paths a plain message takes.
+struct wg_wire_dest {
+	struct netif *netif;
+	const struct wg_peer_dest *dest;
+};
+
+static err_t wg_wire_send_dest(void *send_ctx, struct pbuf *p) {
+	const struct wg_wire_dest *d = send_ctx;
+	return wireguardif_dest_output(d->netif, p, d->dest);
+}
+
+struct wg_wire_addr {
+	struct wireguard_device *device;
+	const ip_addr_t *ip;
+	u16_t port;
+};
+
+static err_t wg_wire_send_addr(void *send_ctx, struct pbuf *p) {
+	const struct wg_wire_addr *a = send_ctx;
+	return wireguardif_device_output(a->device, p, a->ip, a->port);
+}
+
+// Sends a finished message of the given type to dest, in the wire format the
+// device uses. No lock may be held.
+static err_t wireguardif_msg_output(struct netif *netif, uint8_t type, struct pbuf *q, const struct wg_peer_dest *dest) {
+	struct wireguard_device *device = (struct wireguard_device *)netif->state;
+	const struct wireguard_wire_ops *wire = device->wire;
+	if (!wire || !wire->output) {
+		return wireguardif_dest_output(netif, q, dest);
+	}
+	struct wg_wire_dest d = { .netif = netif, .dest = dest };
+	return wire->output(device->wire_ctx, type, q, wg_wire_send_dest, &d);
+}
+
+static err_t wireguardif_msg_output_addr(struct wireguard_device *device, uint8_t type, struct pbuf *q, const ip_addr_t *ipaddr, u16_t port) {
+	const struct wireguard_wire_ops *wire = device->wire;
+	if (!wire || !wire->output) {
+		return wireguardif_device_output(device, q, ipaddr, port);
+	}
+	struct wg_wire_addr a = { .device = device, .ip = ipaddr, .port = port };
+	return wire->output(device->wire_ctx, type, q, wg_wire_send_addr, &a);
+}
+
 static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, const ip4_addr_t *ipaddr, struct wireguard_peer *peer) {
 	// The LWIP IP layer wants to send an IP packet out over the interface - we need to encrypt and send it to the peer
 	struct message_transport_data *hdr;
@@ -368,7 +411,7 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 	// - i.e payload points to the contiguous memory region
 	memset(pbuf->payload, 0, pbuf->tot_len);
 	hdr = (struct message_transport_data *)pbuf->payload;
-	hdr->type = MESSAGE_TRANSPORT_DATA;
+	wireguard_set_header((struct wireguard_device *)netif->state, hdr, MESSAGE_TRANSPORT_DATA);
 
 	// Copy the encrypted (padded) data to the output packet - chacha20poly1305_encrypt() can encrypt data in-place which avoids call to mem_malloc
 	dst = &hdr->enc_packet[0];
@@ -434,7 +477,7 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 	WG_DEBUG("[WG_TX] Sending encrypted DATA packet: %u bytes, remote_idx=%lu",
 	       (unsigned)pbuf->tot_len, (unsigned long)receiver);
 
-	result = wireguardif_dest_output(netif, pbuf, &dest);
+	result = wireguardif_msg_output(netif, MESSAGE_TRANSPORT_DATA, pbuf, &dest);
 	WG_DEBUG("[WG_TX] peer_output result=%d", result);
 
 	if (result == ERR_OK) {
@@ -834,7 +877,7 @@ static void wireguardif_send_handshake_cookie(struct wireguard_device *device, c
 	if (pbuf) {
 		err = pbuf_take(pbuf, &packet, sizeof(struct message_cookie_reply));
 		if (err == ERR_OK) {
-			wireguardif_device_output(device, pbuf, addr, port);
+			wireguardif_msg_output_addr(device, MESSAGE_COOKIE_REPLY, pbuf, addr, port);
 		}
 		pbuf_free(pbuf);
 	}
@@ -919,7 +962,22 @@ void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, cons
 	struct message_cookie_reply *msg_cookie;
 	struct message_transport_data *msg_data;
 
-	uint8_t type = wireguard_get_message_type(data, len);
+	uint8_t type;
+	const struct wireguard_wire_ops *wire = device->wire;
+	if (wire && wire->input) {
+		size_t offset = 0;
+		size_t msg_len = 0;
+		type = wire->input(device->wire_ctx, data, len, &offset, &msg_len);
+		if (type != MESSAGE_INVALID && offset <= len && msg_len <= len - offset &&
+				wireguard_message_size_ok(type, msg_len)) {
+			data += offset;
+			len = msg_len;
+		} else {
+			type = MESSAGE_INVALID;
+		}
+	} else {
+		type = wireguard_get_message_type(data, len);
+	}
 
 	// Per-packet trace (WG_DEBUG = ESP_LOGV). It must stay compiled out by
 	// default: printing here blocks the datapath on the UART for every packet.
@@ -969,7 +1027,7 @@ void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, cons
 					if (resp_ok) {
 						struct pbuf *resp = wireguardif_msg_pbuf(&resp_msg, sizeof(resp_msg));
 						if (resp) {
-							wireguardif_dest_output(device->netif, resp, &dest);
+							wireguardif_msg_output(device->netif, MESSAGE_HANDSHAKE_RESPONSE, resp, &dest);
 							pbuf_free(resp);
 						}
 					}
@@ -1065,7 +1123,7 @@ static err_t wireguard_start_handshake(struct netif *netif, struct wireguard_pee
 
 	pbuf = wireguardif_msg_pbuf(&msg, sizeof(msg));
 	if (pbuf) {
-		result = wireguardif_dest_output(netif, pbuf, &dest);
+		result = wireguardif_msg_output(netif, MESSAGE_HANDSHAKE_INITIATION, pbuf, &dest);
 		ESP_LOGD(WG_TAG, "Handshake initiation sent, result=%d, sender_idx=%lu, to %s:%u",
 			result, (unsigned long)msg.sender,
 			ip_addr_isany(&dest.ip) ? "DERP" : ipaddr_ntoa(&dest.ip), dest.port);
@@ -1645,6 +1703,15 @@ void wireguardif_set_ip_filter(struct netif *netif, wireguard_ip_filter_fn rx_al
 		device->tx_note_fn = tx_note;
 		device->rx_filter_fn = rx_allow;
 	}
+}
+
+void wireguardif_set_wire(struct netif *netif, const struct wireguard_wire_ops *ops, void *ctx) {
+	if (!netif || !netif->state) {
+		return;
+	}
+	struct wireguard_device *device = (struct wireguard_device *)netif->state;
+	device->wire_ctx = ctx;
+	device->wire = ops;
 }
 
 void wireguardif_set_derp_output(struct netif *netif, wireguard_derp_output_fn fn, void *ctx) {
